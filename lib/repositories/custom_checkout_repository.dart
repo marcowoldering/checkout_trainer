@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
+import 'package:checout_trainer/helpers/darts_checkouts.dart';
 
 class CustomCheckoutRepository extends ChangeNotifier {
   Map<int, List<String>> _checkouts = {};
@@ -10,6 +11,13 @@ class CustomCheckoutRepository extends ChangeNotifier {
   }
 
   Map<int, List<String>> get checkouts => _checkouts;
+
+  /// The route to train for [score]: the user's custom route, else the default.
+  List<String>? routeFor(int score) => _checkouts[score] ?? DartCheckouts.checkouts[score];
+
+  Map<int, List<String>> get allRoutes => {...DartCheckouts.checkouts, ..._checkouts};
+
+  bool isCustom(int score) => _checkouts.containsKey(score);
 
   // Public method to initialize checkouts asynchronously
   Future<void> initCheckouts() async {

@@ -54,18 +54,18 @@ class StatisticsRepository extends ChangeNotifier {
       if (checkoutJson != null) {
         final decoded = jsonDecode(checkoutJson) as Map<String, dynamic>;
         _checkoutHistory = decoded.map((key, value) => MapEntry(
-          int.parse(key),
-          CheckoutStats.fromJson(value as Map<String, dynamic>),
-        ));
+              int.parse(key),
+              CheckoutStats.fromJson(value as Map<String, dynamic>),
+            ));
       }
 
       final dailyJson = prefs.getString(_keyDailyHistory);
       if (dailyJson != null) {
         final decoded = jsonDecode(dailyJson) as Map<String, dynamic>;
         _dailyHistory = decoded.map((key, value) => MapEntry(
-          key,
-          DailyStats.fromJson(value as Map<String, dynamic>),
-        ));
+              key,
+              DailyStats.fromJson(value as Map<String, dynamic>),
+            ));
       }
 
       _initialized = true;
@@ -121,9 +121,7 @@ class StatisticsRepository extends ChangeNotifier {
   }
 
   List<MapEntry<int, CheckoutStats>> getMostMissed({int limit = 5}) {
-    final sorted = _checkoutHistory.entries
-        .where((e) => e.value.attempts >= 3)
-        .toList()
+    final sorted = _checkoutHistory.entries.where((e) => e.value.attempts >= 3).toList()
       ..sort((a, b) => a.value.successRate.compareTo(b.value.successRate));
     return sorted.take(limit).toList();
   }
@@ -142,6 +140,17 @@ class StatisticsRepository extends ChangeNotifier {
   }
 
   CheckoutStats? getCheckoutStats(int score) => _checkoutHistory[score];
+
+  DailyStats get today => _dailyHistory[_todayKey] ?? DailyStats(date: _todayKey);
+
+  /// Checkouts that have been attempted but are not yet mastered, worst first.
+  List<int> weakScores() {
+    final list = _checkoutHistory.values.where((s) => s.attempts >= 1 && s.successRate < 0.8).toList()
+      ..sort((a, b) => a.successRate.compareTo(b.successRate));
+    return list.map((s) => s.score).toList();
+  }
+
+  int get masteredCount => _checkoutHistory.values.where((s) => s.masteryLevel == 'Mastered').length;
 
   double getCheckoutWeight(int score) {
     final stats = _checkoutHistory[score];

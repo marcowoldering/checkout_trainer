@@ -25,25 +25,37 @@ flutter pub run flutter_launcher_icons
 
 ## Architecture
 
-This is a Flutter app for practicing darts checkout combinations. The package name is `checout_trainer` (note the typo).
+Flutter app for practicing darts checkout combinations. The package name is `checout_trainer` (note the typo). Dark-only UI; iOS is the primary target (Android follows later). The iOS Xcode project is named `Checkout Trainer.xcodeproj`.
 
-### Core Components
+### Core
 
-- **`lib/main.dart`**: App entry point with route definitions (`/`, `/trainer`, `/checkouts`, `/settings`). Uses Provider for state management with `CustomCheckoutRepository` and `MyAppState`.
-
-- **`lib/helpers/darts_checkouts.dart`**: Static `DartCheckouts` class containing a complete map of standard checkout combinations (scores 2-170 mapped to dart sequences like `['T20', 'T20', 'D20']`). Notation: `T` = treble, `D` = double, `Bull` = bullseye (50), `25` = outer bull.
-
-- **`lib/repositories/custom_checkout_repository.dart`**: `ChangeNotifier` that manages user-customized checkouts. Persists to `SharedPreferences` as JSON. Custom checkouts override defaults.
+- **`lib/main.dart`**: Initializes all repositories (awaited) before `runApp`, then shows `MainShell` — three tabs (Train / Checkouts / Progress) in an `IndexedStack` with a custom tab bar. `/settings` is a pushed route.
+- **`lib/helpers/checkout_rules.dart`**: Single source of truth for darts rules: dart values, double-out, bust (overshoot or leaving 1), max 3 darts, bogey numbers. Use `CheckoutRules.evaluate` / `isValidCheckout` — never sum scores by hand.
+- **`lib/helpers/darts_checkouts.dart`**: Static map of the pro route for every finishable score 2–170. Notation: `T20` treble, `D16` double, `20` single, `Bull` (50, counts as double), `25` outer bull.
+- **Repositories** (`ChangeNotifier` + `SharedPreferences`): `CustomCheckoutRepository` (user routes override defaults; `routeFor`, `allRoutes`), `SettingsRepository` (timer 0=off/15/30/45/60, round length, score range, dart filter, strict mode, daily goal, haptics), `StatisticsRepository` (per-checkout + daily stats, `weakScores`), `GamificationRepository` (points, ranks, daily streak, achievements).
 
 ### Pages
 
-- **HomePage**: Landing screen with navigation to trainer and checkouts
-- **TrainerPage**: Main training interface with 30-second timer, custom dartboard keyboard (numbers 1-20, modifiers Single/Double/Treble, Bull/Outer), input validation, and scoring logic
-- **CheckoutsPage**: Searchable list of all checkouts with ability to edit/customize. `EditCheckoutDialog` validates that custom sequences sum to the correct score.
-- **SettingsPage**: Placeholder (minimal implementation)
+- **HomePage** (Train tab): rank card, daily goal with week strip, mode cards (Quick Round, Weak Spots, Endless).
+- **TrainerPage**: takes a `TrainingMode`. No submit button — each dart is evaluated immediately; finishing or busting resolves the attempt. Shows remaining score per dart, timer ring (red + haptic ticks in the last 5 s), inline result panel with the pro route, auto-advance on correct. Rounds end in **SessionSummaryPage**.
+- **CheckoutsPage**: searchable/filterable list; detail sheet with stats; `RouteEditorSheet` reuses `DartKeypad` and only saves valid checkouts.
+- **ProgressPage**: rank + rank ladder, stat tiles, activity chart (fl_chart), mastery map of all scores, achievements.
+- **SettingsPage**: grouped settings, support link, reset progress.
 
-### Key Patterns
+### UI building blocks
 
-- Checkout validation: Calculates sum from notation (e.g., `T20` = 60, `D16` = 32, `Bull` = 50)
-- Timer pauses on app lifecycle changes (background/inactive states)
-- Portrait-only orientation enforced at startup
+- `lib/theme/app_theme.dart`: `AppColors` (neon red = doubles, neon green = trebles, amber = points), `AppText` (Chivo, tabular figures for numbers).
+- `lib/widgets/ui.dart`: `Pressable`, `SurfaceCard`, `PrimaryButton`, `Segmented`, `DartChip`/`DartRoute`, `StatTile`, `MaxWidth` (caps width on iPad).
+- `lib/widgets/dart_keypad.dart`, `lib/widgets/rank_card.dart` (rank emblems in `assets/images/ranks/`).
+
+### Localization
+
+- Languages: en (template), nl, de, fr, es. Strings live in `lib/l10n/app_*.arb`; `flutter gen-l10n` (or any build, `generate: true`) writes `lib/l10n/app_localizations*.dart`. Add a key to every ARB file.
+- Use `context.l10n.key` (from `lib/l10n/l10n.dart`). Model labels (modes, result kinds, mastery levels, ranks, achievements) are translated through helpers there, e.g. `l.modeTitle(mode)`, `l.mastery(level)`, `l.rankName(rank)`. Mastery levels stay English internally as keys.
+- New languages must also be added to `CFBundleLocalizations` in `ios/Runner/Info.plist`.
+- `showDonationLink` hides the Buy Me a Coffee link on iOS (App Store guideline 3.1.1).
+
+### Tests
+
+- `test/checkout_rules_test.dart`: rules + validates the full checkout table.
+- `test/layout_test.dart`: renders every screen in every language at iPhone SE, iPhone 17 and iPad sizes with the real Chivo font and fails on overflow.

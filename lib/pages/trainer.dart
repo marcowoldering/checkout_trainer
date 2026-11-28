@@ -1,1228 +1,898 @@
+import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:checout_trainer/helpers/dart_scoring.dart';
-import 'package:checout_trainer/helpers/darts_checkouts.dart';
+import 'package:checout_trainer/l10n/l10n.dart';
+import 'package:checout_trainer/helpers/checkout_rules.dart';
 import 'package:checout_trainer/models/achievement.dart';
+import 'package:checout_trainer/models/player_rank.dart';
+import 'package:checout_trainer/models/training.dart';
+import 'package:checout_trainer/pages/session_summary.dart';
 import 'package:checout_trainer/repositories/custom_checkout_repository.dart';
+import 'package:checout_trainer/repositories/gamification_repository.dart';
 import 'package:checout_trainer/repositories/settings_repository.dart';
 import 'package:checout_trainer/repositories/statistics_repository.dart';
-import 'package:checout_trainer/repositories/gamification_repository.dart';
 import 'package:checout_trainer/theme/app_theme.dart';
+import 'package:checout_trainer/widgets/dart_keypad.dart';
+import 'package:checout_trainer/widgets/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 class TrainerPage extends StatefulWidget {
-  const TrainerPage({Key? key}) : super(key: key);
+  const TrainerPage({super.key, this.mode = TrainingMode.quick});
+
+  final TrainingMode mode;
 
   @override
   State<TrainerPage> createState() => _TrainerPageState();
 }
 
 class _TrainerPageState extends State<TrainerPage> with TickerProviderStateMixin, WidgetsBindingObserver {
-  final List<int> numbers = List.generate(20, (index) => index + 1);
-  late AnimationController _timerController;
-  Duration _timerDuration = const Duration(seconds: 30);
-  DateTime? _startTime;
+  late final AnimationController _clock;
+  final Stopwatch _watch = Stopwatch();
+  final math.Random _rng = math.Random();
+  Timer? _advanceTimer;
+  Timer? _bannerTimer;
 
-  CustomCheckoutRepository get _repository => context.read<CustomCheckoutRepository>();
+  CustomCheckoutRepository get _routes => context.read<CustomCheckoutRepository>();
   SettingsRepository get _settings => context.read<SettingsRepository>();
   StatisticsRepository get _statistics => context.read<StatisticsRepository>();
   GamificationRepository get _gamification => context.read<GamificationRepository>();
 
-  int score = 0;
-  List<String> solution = [];
-  List<String> inputs = [];
-  String modifier = "Single";
-  int? _pointsEarned;
-  bool _showPointsAnimation = false;
+  int _score = 0;
+  List<String> _route = const [];
+  final List<String> _darts = [];
+  DartModifier _modifier = DartModifier.single;
+  bool _autoDouble = false;
+  bool _resolving = false;
+  AttemptResult? _result;
+  final List<AttemptResult> _results = [];
+  final List<int> _weakQueue = [];
+  int _sessionStreak = 0;
+  int _bestSessionStreak = 0;
+  int _lastTickSecond = -1;
+  _BannerData? _banner;
 
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _timerController.dispose();
-    super.dispose();
-  }
+  bool get _timerEnabled => _settings.timerEnabled;
+  int get _roundLength => _settings.roundLength;
+  bool get _isLastOfRound => widget.mode.hasFixedLength && _results.length >= _roundLength;
 
   @override
   void initState() {
     super.initState();
-    _timerController = AnimationController(
-      vsync: this,
-      duration: _timerDuration,
-    );
-    _timerController.addStatusListener(_onTimerStatusChanged);
+    _clock = AnimationController(vsync: this, duration: _settings.timerDurationValue)
+      ..addStatusListener((s) {
+        if (s == AnimationStatus.completed && _result == null && !_resolving) {
+          _resolve(ResultKind.timeout);
+        }
+      })
+      ..addListener(_onTick);
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _initRepositories();
-      _loadCheckouts();
-      _timerController.forward();
-    });
-  }
-
-  Future<void> _initRepositories() async {
-    await _settings.init();
-    await _statistics.init();
-    await _gamification.init();
-
-    // Update timer duration from settings
-    _timerDuration = _settings.timerDurationValue;
-    _timerController.duration = _timerDuration;
-  }
-
-  void _onTimerStatusChanged(AnimationStatus status) {
-    if (status == AnimationStatus.completed) {
-      _showTimeUpDialog();
+    if (widget.mode == TrainingMode.weakSpots) {
+      final weak = _statistics.weakScores().where(_inPool).take(_roundLength).toList()..shuffle(_rng);
+      _weakQueue.addAll(weak);
     }
+    _startAttempt();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _advanceTimer?.cancel();
+    _bannerTimer?.cancel();
+    _clock.dispose();
+    super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      _timerController.stop();
-    } else if (state == AppLifecycleState.resumed) {
-      if (_timerController.value < 1.0) {
-        _timerController.forward();
+    if (state == AppLifecycleState.resumed) {
+      if (_result == null && !_resolving) {
+        _watch.start();
+        if (_timerEnabled) _clock.forward();
       }
-    } else if (state == AppLifecycleState.inactive) {
-      _timerController.stop();
-    } else if (state == AppLifecycleState.detached) {
-      _timerController.stop();
+    } else {
+      _clock.stop();
+      _watch.stop();
     }
   }
 
-  Future<void> _loadCheckouts() async {
-    await _repository.initCheckouts();
-    generateRandomCheckout();
-  }
-
-  int _calculateInputSum() {
-    return DartScoring.calculateScore(inputs);
-  }
-
-  bool _canFinishWithDouble(int remaining) {
-    return remaining == 50 || (remaining >= 2 && remaining <= 40 && remaining.isEven);
-  }
-
-  Map<int, List<String>> _getFilteredCheckouts() {
-    final combined = {...DartCheckouts.checkouts, ..._repository.checkouts};
-    final minScore = _settings.minScore;
-    final maxScore = _settings.maxScore;
-    final dartFilter = _settings.dartCountFilter;
-
-    return Map.fromEntries(
-      combined.entries.where((entry) {
-        // Filter by score range
-        if (entry.key < minScore || entry.key > maxScore) return false;
-
-        // Filter by dart count
-        if (dartFilter == '2-dart' && entry.value.length != 2) return false;
-        if (dartFilter == '3-dart' && entry.value.length != 3) return false;
-
-        return true;
-      }),
-    );
-  }
-
-  void generateRandomCheckout() async {
-    final filteredCheckouts = _getFilteredCheckouts();
-
-    if (filteredCheckouts.isEmpty) {
-      // Fallback to all checkouts if filter is too restrictive
-      final randomCheckout = DartCheckouts.getRandomCheckout(_repository.checkouts);
-      setState(() {
-        score = randomCheckout.key;
-        solution = randomCheckout.value;
-        inputs.clear();
-        modifier = _canFinishWithDouble(randomCheckout.key) ? 'Double' : 'Single';
-      });
-      _startTime = DateTime.now();
-      return;
+  void _onTick() {
+    if (!_timerEnabled || _result != null) return;
+    final left = _secondsLeft;
+    if (left != _lastTickSecond) {
+      _lastTickSecond = left;
+      if (left <= 5 && left > 0 && _settings.hapticEnabled) HapticFeedback.selectionClick();
     }
+  }
 
-    // Weighted selection based on success rate
-    final entries = filteredCheckouts.entries.toList();
-    final weights = entries.map((e) => _statistics.getCheckoutWeight(e.key)).toList();
-    final totalWeight = weights.reduce((a, b) => a + b);
+  int get _secondsLeft => ((1 - _clock.value) * _settings.timerDurationValue.inMilliseconds / 1000).ceil();
 
-    final random = math.Random();
-    var randomValue = random.nextDouble() * totalWeight;
+  // ---------------------------------------------------------------- picking
 
-    MapEntry<int, List<String>>? selectedEntry;
-    for (int i = 0; i < entries.length; i++) {
-      randomValue -= weights[i];
-      if (randomValue <= 0) {
-        selectedEntry = entries[i];
-        break;
-      }
+  bool _inPool(int score) {
+    final route = _routes.routeFor(score);
+    if (route == null) return false;
+    if (score < _settings.minScore || score > _settings.maxScore) return false;
+    final f = _settings.dartCountFilter;
+    if (f == '2-dart' && route.length != 2) return false;
+    if (f == '3-dart' && route.length != 3) return false;
+    return true;
+  }
+
+  int _pickScore() {
+    if (widget.mode == TrainingMode.weakSpots && _weakQueue.isNotEmpty) {
+      return _weakQueue.removeAt(0);
     }
+    var pool = _routes.allRoutes.keys.where(_inPool).toList();
+    if (pool.isEmpty) pool = _routes.allRoutes.keys.toList();
+    if (pool.length > 1) pool.remove(_score);
 
-    selectedEntry ??= entries[random.nextInt(entries.length)];
+    final weights = pool.map(_statistics.getCheckoutWeight).toList();
+    final total = weights.fold<double>(0, (a, b) => a + b);
+    var r = _rng.nextDouble() * total;
+    for (var i = 0; i < pool.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return pool[i];
+    }
+    return pool.last;
+  }
 
+  void _startAttempt() {
+    _advanceTimer?.cancel();
+    final score = _pickScore();
     setState(() {
-      score = selectedEntry!.key;
-      solution = selectedEntry.value;
-      inputs.clear();
-      modifier = _canFinishWithDouble(selectedEntry.key) ? 'Double' : 'Single';
+      _score = score;
+      _route = _routes.routeFor(score) ?? const [];
+      _darts.clear();
+      _result = null;
+      _resolving = false;
+      _applyAutoModifier(reset: true);
     });
-    _startTime = DateTime.now();
+    _lastTickSecond = -1;
+    _watch
+      ..reset()
+      ..start();
+    _clock.duration = _settings.timerDurationValue;
+    _clock.reset();
+    if (_timerEnabled) _clock.forward();
   }
 
-  void addInput(String value) {
-    if (inputs.length < 3) {
-      if (_settings.hapticEnabled) {
-        HapticFeedback.lightImpact();
-      }
-      setState(() {
-        inputs.add(value);
+  int get _remaining => _score - CheckoutRules.total(_darts);
 
-        final remaining = score - _calculateInputSum();
-        final bool isLastDart = inputs.length == solution.length - 1;
-        if (isLastDart && _canFinishWithDouble(remaining)) {
-          modifier = 'Double';
-        }
-      });
+  /// Pre-selects Double when the remaining score is a one-dart finish.
+  void _applyAutoModifier({bool reset = false}) {
+    final r = _remaining;
+    final finishable = r >= 2 && r <= 40 && r.isEven;
+    if (finishable) {
+      _modifier = DartModifier.double;
+      _autoDouble = true;
+    } else if (_autoDouble || reset) {
+      _modifier = DartModifier.single;
+      _autoDouble = false;
     }
   }
 
-  void undoInput() {
-    if (inputs.isNotEmpty) {
-      if (_settings.hapticEnabled) {
-        HapticFeedback.lightImpact();
-      }
-      setState(() {
-        inputs.removeLast();
-        final remaining = score - _calculateInputSum();
-        final bool isLastDart = inputs.length == solution.length - 1;
-        modifier = (isLastDart && _canFinishWithDouble(remaining)) ? 'Double' : 'Single';
-      });
+  // ---------------------------------------------------------------- input
+
+  void _onDart(String dart) {
+    if (_result != null || _resolving || _darts.length >= CheckoutRules.maxDarts) return;
+    setState(() => _darts.add(dart));
+    final state = CheckoutRules.evaluate(_score, _darts);
+    switch (state) {
+      case ThrowState.finished:
+        final onRoute = CheckoutRules.sameRoute(_darts, _route);
+        _resolve(_settings.strictMode && !onRoute ? ResultKind.offRoute : ResultKind.checkout);
+      case ThrowState.bust:
+        _resolve(ResultKind.bust);
+      case ThrowState.inProgress:
+        setState(_applyAutoModifier);
     }
   }
 
-  int _getElapsedTimeMs() {
-    if (_startTime == null) return 0;
-    return DateTime.now().difference(_startTime!).inMilliseconds;
+  void _onUndo() {
+    if (_result != null || _resolving || _darts.isEmpty) return;
+    setState(() {
+      _darts.removeLast();
+      _applyAutoModifier();
+    });
   }
 
-  int _getRemainingTimeMs() {
-    final elapsed = _getElapsedTimeMs();
-    final total = _timerDuration.inMilliseconds;
-    return (total - elapsed).clamp(0, total);
-  }
+  Future<void> _resolve(ResultKind kind) async {
+    if (_resolving || _result != null) return;
+    _resolving = true;
+    _clock.stop();
+    _watch.stop();
+    final timeMs = _watch.elapsedMilliseconds;
+    final totalMs = _settings.timerDurationValue.inMilliseconds;
 
-  Future<void> _recordAttempt(bool correct) async {
-    final timeMs = _getElapsedTimeMs();
-    int points = 0;
+    if (_settings.hapticEnabled) {
+      kind.isCorrect ? HapticFeedback.heavyImpact() : HapticFeedback.vibrate();
+    }
 
-    if (correct) {
+    var points = 0;
+    final rankBefore = _gamification.currentRank;
+    if (kind.isCorrect) {
       points = await _gamification.awardPoints(
-        score: score,
-        remainingTimeMs: _getRemainingTimeMs(),
-        maxTimeMs: _timerDuration.inMilliseconds,
+        score: _score,
+        remainingTimeMs: _timerEnabled ? (totalMs - timeMs).clamp(0, totalMs) : 0,
+        maxTimeMs: _timerEnabled ? totalMs : 1,
       );
     }
+    await _statistics.recordAttempt(score: _score, correct: kind.isCorrect, timeMs: timeMs, pointsEarned: points);
 
-    await _statistics.recordAttempt(
-      score: score,
-      correct: correct,
-      timeMs: timeMs,
-      pointsEarned: points,
-    );
-
-    if (correct) {
+    if (kind.isCorrect) {
       await _gamification.checkAchievements(
         totalCorrect: _statistics.totalCorrect,
         totalPracticed: _statistics.totalPracticed,
         currentStreak: _statistics.currentStreak,
         timeMs: timeMs,
-        score: score,
+        score: _score,
         checkoutHistory: _statistics.checkoutHistory,
       );
+    }
+    if (!mounted) return;
 
-      // Check for new achievements to show
-      final newAchievements = _gamification.popPendingAchievements();
-      if (newAchievements.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _showAchievementUnlocked(newAchievements.first);
-        });
+    final result = AttemptResult(
+      score: _score,
+      darts: List.of(_darts),
+      route: _route,
+      kind: kind,
+      timeMs: timeMs,
+      points: points,
+    );
+
+    setState(() {
+      _results.add(result);
+      _result = result;
+      _resolving = false;
+      if (kind.isCorrect) {
+        _sessionStreak++;
+        _bestSessionStreak = math.max(_bestSessionStreak, _sessionStreak);
+      } else {
+        _sessionStreak = 0;
       }
+    });
+
+    final rankAfter = _gamification.currentRank;
+    final unlocked = _gamification.popPendingAchievements();
+    if (rankAfter.index > rankBefore.index) {
+      _showBanner(_BannerData.rank(context.l10n, rankAfter));
+    } else if (unlocked.isNotEmpty) {
+      _showBanner(_BannerData.achievement(context.l10n, unlocked.first));
     }
 
-    if (correct && points > 0) {
-      setState(() {
-        _pointsEarned = points;
-        _showPointsAnimation = true;
-      });
-      Future.delayed(const Duration(seconds: 2), () {
-        if (mounted) {
-          setState(() {
-            _showPointsAnimation = false;
-          });
-        }
+    if (kind.isCorrect && !_isLastOfRound) {
+      _advanceTimer = Timer(const Duration(milliseconds: 1600), () {
+        if (mounted) _next();
       });
     }
   }
 
-  void _showAchievementUnlocked(Achievement achievement) {
-    if (_settings.hapticEnabled) {
-      HapticFeedback.heavyImpact();
-    }
+  void _showBanner(_BannerData data) {
+    _bannerTimer?.cancel();
+    setState(() => _banner = data);
+    _bannerTimer = Timer(const Duration(milliseconds: 3200), () {
+      if (mounted) setState(() => _banner = null);
+    });
+  }
 
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.richBlack,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: achievement.color.withOpacity(0.5), width: 2),
+  void _next() {
+    _advanceTimer?.cancel();
+    if (_isLastOfRound) {
+      _finish();
+    } else {
+      _startAttempt();
+    }
+  }
+
+  void _finish() {
+    _advanceTimer?.cancel();
+    _clock.stop();
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => SessionSummaryPage(
+          args: SessionSummaryArgs(mode: widget.mode, results: List.of(_results), bestStreak: _bestSessionStreak),
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'ACHIEVEMENT UNLOCKED!',
-              style: GoogleFonts.chivo(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: AppColors.amberGold,
-                letterSpacing: 2,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              width: 80,
-              height: 80,
-              decoration: BoxDecoration(
-                color: achievement.color.withOpacity(0.2),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: achievement.color, width: 3),
-                boxShadow: [
-                  BoxShadow(
-                    color: achievement.color.withOpacity(0.4),
-                    blurRadius: 20,
-                    spreadRadius: 5,
-                  ),
-                ],
-              ),
-              child: Icon(
-                achievement.icon,
-                color: achievement.color,
-                size: 40,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              achievement.name,
-              style: GoogleFonts.chivo(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: achievement.color,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              achievement.description,
-              textAlign: TextAlign.center,
-              style: GoogleFonts.chivo(
-                fontSize: 14,
-                color: AppColors.mutedGrey,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Container(
-            width: double.infinity,
-            height: 48,
-            decoration: BoxDecoration(
-              gradient: AppColors.crimsonGradient,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () => Navigator.pop(context),
-                borderRadius: BorderRadius.circular(12),
-                child: Center(
-                  child: Text(
-                    'Awesome!',
-                    style: GoogleFonts.chivo(
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.pureWhite,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
 
-  void submit() {
-    _timerController.stop();
-    bool arraysMatch(List<String> a, List<String> b) => a.join(', ') == b.join(', ');
-
-    void showResultDialog(String title, IconData icon, Color iconColor, Widget content, String buttonLabel, VoidCallback onPressed) {
-      showDialog(
-        barrierDismissible: false,
-        context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: AppColors.richBlack,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: iconColor.withOpacity(0.5), width: 2),
-          ),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: iconColor.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: iconColor, size: 28),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                title,
-                style: GoogleFonts.chivo(
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.pureWhite,
-                ),
-              ),
-            ],
-          ),
-          content: content,
-          actions: [
-            Container(
-              width: double.infinity,
-              height: 48,
-              decoration: BoxDecoration(
-                gradient: AppColors.crimsonGradient,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: onPressed,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Center(
-                    child: Text(
-                      buttonLabel,
-                      style: GoogleFonts.chivo(
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.pureWhite,
-                        fontSize: 16,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
+  void _close() {
+    if (_results.isEmpty) {
+      Navigator.of(context).pop();
+    } else {
+      _finish();
     }
+  }
 
-    final int total = DartScoring.calculateScore(inputs);
-    final int solutionTotal = DartScoring.calculateScore(solution);
+  // ---------------------------------------------------------------- UI
 
-    // Get the recommended checkout (custom checkout takes priority over default)
-    final recommendedCheckout = _repository.checkouts[score] ?? DartCheckouts.checkouts[score];
-    final bool matchesRecommended = recommendedCheckout != null &&
-        inputs.join(', ') == recommendedCheckout.join(', ');
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final keyHeight = size.height < 700 ? 42.0 : (size.height < 800 ? 48.0 : 54.0);
 
-    // In strict mode, only accept exact match with recommended checkout
-    final bool isCorrect = _settings.strictMode
-        ? matchesRecommended
-        : total == solutionTotal;
-
-    if (isCorrect) {
-      _recordAttempt(true);
-      if (_settings.hapticEnabled) {
-        HapticFeedback.heavyImpact();
-      }
-
-      final bool exactMatch = arraysMatch(inputs, solution);
-      showResultDialog(
-        "Correct!",
-        Icons.check_circle,
-        AppColors.emeraldGreen,
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "You matched the checkout!",
-              style: TextStyle(color: AppColors.pureWhite),
-            ),
-            if (!exactMatch) ...[
-              const SizedBox(height: 12),
-              const Text(
-                "Recommended sequence:",
-                style: TextStyle(color: AppColors.mutedGrey),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                solution.join(' | '),
-                style: GoogleFonts.chivo(
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.amberGold,
-                ),
-              ),
-            ],
-            if (_pointsEarned != null && _pointsEarned! > 0) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Icon(Icons.stars, color: AppColors.amberGold, size: 20),
-                  const SizedBox(width: 8),
-                  Text(
-                    '+$_pointsEarned points',
-                    style: GoogleFonts.chivo(
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.amberGold,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-        "Next",
-        () {
-          modifier = 'Single';
-          Navigator.of(context).pop();
-          generateRandomCheckout();
-          _timerController.reset();
-          _timerController.forward();
-        },
-      );
-      return;
-    }
-
-    // Incorrect answer
-    _recordAttempt(false);
-    if (_settings.hapticEnabled) {
-      HapticFeedback.mediumImpact();
-    }
-
-    // Determine the appropriate error message
-    // In strict mode, if score matches but checkout doesn't, don't reveal the answer
-    final bool scoreMatches = total == solutionTotal;
-    final Widget incorrectContent = _settings.strictMode && scoreMatches
-        ? const Text(
-            "Your checkout is valid, but doesn't match the recommended sequence.",
-            style: TextStyle(color: AppColors.pureWhite),
-          )
-        : Text(
-            "You scored $total but needed $solutionTotal.",
-            style: const TextStyle(color: AppColors.pureWhite),
-          );
-
-    showResultDialog(
-      "Incorrect!",
-      Icons.cancel,
-      AppColors.crimsonRed,
-      incorrectContent,
-      "Try Again",
-      () {
-        Navigator.of(context).pop();
-        _timerController.forward();
+    return PopScope(
+      canPop: _results.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
       },
+      child: Scaffold(
+        backgroundColor: AppColors.deepBlack,
+        body: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.2,
+          child: Stack(
+            children: [
+              const _BackgroundGlow(),
+              MaxWidth(
+                maxWidth: 520,
+                child: Column(
+                  children: [
+                    SafeArea(bottom: false, child: _buildHeader()),
+                    Expanded(child: _buildRing()),
+                    _buildSlots(),
+                    const SizedBox(height: 14),
+                    _buildBottomPanel(keyHeight),
+                  ],
+                ),
+              ),
+              _buildBanner(),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
-  void _showTimeUpDialog() {
-    _recordAttempt(false);
-    if (_settings.hapticEnabled) {
-      HapticFeedback.mediumImpact();
-    }
-
-    showDialog(
-      barrierDismissible: false,
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.richBlack,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: AppColors.crimsonRed.withOpacity(0.5), width: 2),
-        ),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppColors.crimsonRed.withOpacity(0.2),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(Icons.timer_off, color: AppColors.crimsonRed, size: 28),
+  Widget _buildHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Row(
+        children: [
+          CircleIconButton(icon: Icons.close_rounded, tooltip: context.l10n.endSession, onTap: _close),
+          Expanded(
+            child: Column(
+              children: [
+                Text(context.l10n.modeTitle(widget.mode).toUpperCase(), style: AppText.overline),
+                const SizedBox(height: 8),
+                if (widget.mode.hasFixedLength)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: _RoundProgress(total: _roundLength, results: _results),
+                  )
+                else
+                  _StreakPill(streak: _statistics.currentStreak),
+              ],
             ),
-            const SizedBox(width: 12),
-            Text(
-              "Time's Up!",
-              style: GoogleFonts.chivo(
-                fontWeight: FontWeight.bold,
-                color: AppColors.pureWhite,
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "You ran out of time!",
-              style: TextStyle(color: AppColors.pureWhite),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              "The correct sequence was:",
-              style: TextStyle(color: AppColors.mutedGrey),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              solution.join(' | '),
-              style: GoogleFonts.chivo(
-                fontWeight: FontWeight.bold,
-                color: AppColors.amberGold,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Container(
-            width: double.infinity,
-            height: 48,
-            decoration: BoxDecoration(
-              gradient: AppColors.crimsonGradient,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () {
-                  Navigator.of(context).pop();
-                  generateRandomCheckout();
-                  _timerController.reset();
-                  _timerController.forward();
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Center(
-                  child: Text(
-                    "Next",
-                    style: GoogleFonts.chivo(
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.pureWhite,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          ),
+          CircleIconButton(
+            icon: Icons.lightbulb_outline_rounded,
+            tooltip: context.l10n.showAnswer,
+            onTap: _result == null && !_resolving ? () => _resolve(ResultKind.skipped) : null,
           ),
         ],
       ),
     );
   }
 
-  Color _getChipBorderColor(String input) {
-    if (input.startsWith('D') || input == 'Bull') {
-      return AppColors.crimsonRed;
-    } else if (input.startsWith('T')) {
-      return AppColors.emeraldGreen;
+  Widget _buildRing() {
+    final stats = _statistics.getCheckoutStats(_score);
+    final mastery = stats?.masteryLevel ?? 'New';
+    return LayoutBuilder(builder: (context, c) {
+      final d = math.min(c.maxHeight - 16, 250.0).clamp(96.0, 250.0);
+      return Center(
+        child: AnimatedBuilder(
+          animation: _clock,
+          builder: (context, _) {
+            final progress = _timerEnabled ? 1 - _clock.value : 1.0;
+            final secondsLeft = _secondsLeft;
+            final urgent = _timerEnabled && secondsLeft <= 5 && _result == null;
+            final resultColor =
+                _result == null ? null : (_result!.correct ? AppColors.emeraldGreen : AppColors.crimsonRed);
+            final color = resultColor ?? (urgent ? AppColors.crimsonRed : AppColors.amberGold);
+            return SizedBox(
+              width: d,
+              height: d,
+              child: CustomPaint(
+                painter: _RingPainter(progress: progress, color: color, stroke: math.max(5, d * 0.035)),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (d > 140)
+                        Text(
+                          !_timerEnabled
+                              ? context.l10n.checkoutCaps
+                              : (_result == null
+                                  ? '${secondsLeft}s'
+                                  : '${(_result!.timeMs / 1000).toStringAsFixed(1)}s'),
+                          style: AppText.overline.copyWith(
+                            color: urgent ? AppColors.crimsonRed : AppColors.mutedGrey,
+                            fontFeatures: AppText.tabular,
+                            fontSize: 13,
+                          ),
+                        ),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 250),
+                        transitionBuilder: (child, a) => FadeTransition(
+                          opacity: a,
+                          child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(a), child: child),
+                        ),
+                        child: Text(
+                          '$_score',
+                          key: ValueKey(_score),
+                          style: AppText.number(d * 0.32, color: AppColors.pureWhite).copyWith(
+                            shadows: [Shadow(color: color.withValues(alpha: 0.5), blurRadius: 24)],
+                          ),
+                        ),
+                      ),
+                      if (d > 120) ...[
+                        SizedBox(height: d * 0.04),
+                        _MasteryChip(level: mastery),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    });
+  }
+
+  Widget _buildSlots() {
+    final state = CheckoutRules.evaluate(_score, _darts);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          for (var i = 0; i < CheckoutRules.maxDarts; i++) ...[
+            if (i > 0) const SizedBox(width: 10),
+            Expanded(
+              child: _DartSlot(
+                index: i,
+                dart: i < _darts.length ? _darts[i] : null,
+                remainingAfter: i < _darts.length ? _score - CheckoutRules.total(_darts.sublist(0, i + 1)) : null,
+                active: _result == null && i == _darts.length,
+                bust: state == ThrowState.bust && i == _darts.length - 1,
+                finished: state == ThrowState.finished && i == _darts.length - 1,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomPanel(double keyHeight) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(14, 14, 14, math.max(bottomInset, 14) + 4),
+      decoration: const BoxDecoration(
+        color: AppColors.richBlack,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+        border: Border(top: BorderSide(color: AppColors.gunmetal)),
+      ),
+      child: Stack(
+        children: [
+          IgnorePointer(
+            ignoring: _result != null,
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 200),
+              opacity: _result == null ? 1 : 0,
+              child: DartKeypad(
+                modifier: _modifier,
+                keyHeight: keyHeight,
+                haptics: _settings.hapticEnabled,
+                enabled: !_resolving && _result == null,
+                canUndo: _darts.isNotEmpty && _result == null,
+                onModifierChanged: (m) => setState(() {
+                  _modifier = m;
+                  _autoDouble = false;
+                }),
+                onDart: _onDart,
+                onUndo: _onUndo,
+              ),
+            ),
+          ),
+          if (_result != null)
+            Positioned.fill(
+              child: _ResultPanel(
+                key: ValueKey(_results.length),
+                result: _result!,
+                isLast: _isLastOfRound,
+                autoAdvance: _result!.correct && !_isLastOfRound,
+                onNext: _next,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBanner() {
+    final top = MediaQuery.paddingOf(context).top + 8;
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutBack,
+      top: _banner == null ? -120 : top,
+      left: 16,
+      right: 16,
+      child: _banner == null
+          ? const SizedBox.shrink()
+          : GestureDetector(
+              onTap: () => setState(() => _banner = null),
+              onVerticalDragEnd: (_) => setState(() => _banner = null),
+              child: MaxWidth(maxWidth: 480, child: _AchievementBanner(data: _banner!)),
+            ),
+    );
+  }
+}
+
+// ======================================================================
+// Pieces
+
+class _BackgroundGlow extends StatelessWidget {
+  const _BackgroundGlow();
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned(
+      top: -160,
+      left: -80,
+      right: -80,
+      child: IgnorePointer(
+        child: Container(
+          height: 520,
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              colors: [AppColors.amberGold.withValues(alpha: 0.07), Colors.transparent],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RingPainter extends CustomPainter {
+  _RingPainter({required this.progress, required this.color, required this.stroke});
+
+  final double progress;
+  final Color color;
+  final double stroke;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = (size.shortestSide - stroke) / 2 - 6;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    canvas.drawCircle(center, radius + stroke / 2 + 4, Paint()..color = AppColors.richBlack);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..color = AppColors.gunmetal.withValues(alpha: 0.6),
+    );
+
+    final sweep = 2 * math.pi * progress.clamp(0.0, 1.0);
+    if (sweep <= 0) return;
+    canvas.drawArc(
+      rect,
+      -math.pi / 2,
+      sweep,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke + 6
+        ..strokeCap = StrokeCap.round
+        ..color = color.withValues(alpha: 0.25)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+    );
+    canvas.drawArc(
+      rect,
+      -math.pi / 2,
+      sweep,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round
+        ..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) => old.progress != progress || old.color != color || old.stroke != stroke;
+}
+
+class _MasteryChip extends StatelessWidget {
+  const _MasteryChip({required this.level});
+
+  final String level;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = level == 'New' ? AppColors.skyBlue : AppColors.forMastery(level);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child:
+          Text(context.l10n.mastery(level).toUpperCase(), style: AppText.overline.copyWith(color: color, fontSize: 10)),
+    );
+  }
+}
+
+class _RoundProgress extends StatelessWidget {
+  const _RoundProgress({required this.total, required this.results});
+
+  final int total;
+  final List<AttemptResult> results;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (var i = 0; i < total; i++) ...[
+          if (i > 0) const SizedBox(width: 4),
+          Expanded(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              height: 5,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(3),
+                color: i < results.length
+                    ? (results[i].correct ? AppColors.emeraldGreen : AppColors.crimsonRed)
+                    : (i == results.length ? AppColors.softWhite.withValues(alpha: 0.5) : AppColors.gunmetal),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _StreakPill extends StatelessWidget {
+  const _StreakPill({required this.streak});
+
+  final int streak;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = streak > 0;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.local_fire_department_rounded, size: 18, color: on ? AppColors.crimsonRed : AppColors.faintGrey),
+        const SizedBox(width: 4),
+        Text(context.l10n.inARow(streak),
+            style: AppText.caption.copyWith(color: on ? AppColors.pureWhite : AppColors.mutedGrey)),
+      ],
+    );
+  }
+}
+
+class _DartSlot extends StatelessWidget {
+  const _DartSlot({
+    required this.index,
+    required this.dart,
+    required this.remainingAfter,
+    required this.active,
+    required this.bust,
+    required this.finished,
+  });
+
+  final int index;
+  final String? dart;
+  final int? remainingAfter;
+  final bool active;
+  final bool bust;
+  final bool finished;
+
+  @override
+  Widget build(BuildContext context) {
+    final filled = dart != null;
+    final Color accent = bust
+        ? AppColors.crimsonRed
+        : finished
+            ? AppColors.emeraldGreen
+            : filled
+                ? AppColors.forDart(dart!)
+                : (active ? AppColors.softWhite : AppColors.gunmetal);
+
+    String sub;
+    if (!filled) {
+      sub = context.l10n.dartN(index + 1);
+    } else if (bust) {
+      sub = context.l10n.bustCaps;
+    } else if (finished) {
+      sub = context.l10n.outCaps;
+    } else {
+      sub = context.l10n.leftCaps(remainingAfter ?? 0);
     }
-    return AppColors.gunmetal;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      height: 66,
+      decoration: BoxDecoration(
+        color: filled ? accent.withValues(alpha: 0.10) : AppColors.richBlack,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent.withValues(alpha: filled || active ? 0.75 : 0.6), width: active ? 1.5 : 1),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+            child: Text(
+              filled ? (dart == 'Bull' ? 'BULL' : dart!) : '–',
+              key: ValueKey(dart),
+              style: AppText.number(22, color: filled ? AppColors.pureWhite : AppColors.faintGrey),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            sub,
+            style: AppText.overline.copyWith(
+              fontSize: 10,
+              color: bust
+                  ? AppColors.crimsonRed
+                  : finished
+                      ? AppColors.emeraldGreen
+                      : AppColors.mutedGrey,
+              fontFeatures: AppText.tabular,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResultPanel extends StatefulWidget {
+  const _ResultPanel({
+    super.key,
+    required this.result,
+    required this.isLast,
+    required this.autoAdvance,
+    required this.onNext,
+  });
+
+  final AttemptResult result;
+  final bool isLast;
+  final bool autoAdvance;
+  final VoidCallback onNext;
+
+  @override
+  State<_ResultPanel> createState() => _ResultPanelState();
+}
+
+class _ResultPanelState extends State<_ResultPanel> with SingleTickerProviderStateMixin {
+  late final AnimationController _in = AnimationController(vsync: this, duration: const Duration(milliseconds: 380))
+    ..forward();
+
+  @override
+  void dispose() {
+    _in.dispose();
+    super.dispose();
   }
 
-  String _getMasteryLevel() {
-    final stats = _statistics.getCheckoutStats(score);
-    return stats?.masteryLevel ?? 'New';
-  }
-
-  Color _getMasteryColor(String level) {
-    switch (level) {
-      case 'Mastered':
-        return AppColors.emeraldGreen;
-      case 'Learning':
-        return AppColors.amberGold;
-      case 'Struggling':
-        return AppColors.crimsonRed;
-      default:
-        return AppColors.mutedGrey;
+  String get _message {
+    final r = widget.result;
+    final onRoute = CheckoutRules.sameRoute(r.darts, r.route);
+    switch (r.kind) {
+      case ResultKind.checkout:
+        return onRoute ? context.l10n.explainTextbook : context.l10n.explainValidOther;
+      case ResultKind.offRoute:
+        return context.l10n.explainStrict;
+      case ResultKind.bust:
+        final left = r.score - CheckoutRules.total(r.darts);
+        final why = left == 1
+            ? context.l10n.whyLeaveOne
+            : left < 0
+                ? context.l10n.whyOver
+                : left == 0
+                    ? context.l10n.whyDouble
+                    : context.l10n.whyThreeDarts;
+        return context.l10n.explainBust(why);
+      case ResultKind.timeout:
+        return context.l10n.explainTimeout;
+      case ResultKind.skipped:
+        return context.l10n.explainRevealed;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final masteryLevel = _getMasteryLevel();
-    final masteryColor = _getMasteryColor(masteryLevel);
+    final r = widget.result;
+    final color = r.correct ? AppColors.emeraldGreen : AppColors.crimsonRed;
+    final icon = switch (r.kind) {
+      ResultKind.checkout => Icons.check_rounded,
+      ResultKind.timeout => Icons.timer_off_rounded,
+      ResultKind.skipped => Icons.lightbulb_rounded,
+      _ => Icons.close_rounded,
+    };
+    final showRoute = !(r.correct && CheckoutRules.sameRoute(r.darts, r.route));
 
-    return Scaffold(
-      body: Container(
-        decoration: AppDecorations.gradientBackground,
-        child: SafeArea(
-          child: Stack(
+    return FadeTransition(
+      opacity: _in,
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, 0.06), end: Offset.zero)
+            .animate(CurvedAnimation(parent: _in, curve: Curves.easeOutCubic)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Column(
-                children: [
-                  // Score Display with circular timer
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-                    child: Row(
-                      children: [
-                        // Back button on the left
-                        Container(
-                          decoration: BoxDecoration(
-                            color: AppColors.charcoal,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.gunmetal),
-                          ),
-                          child: IconButton(
-                            icon: const Icon(Icons.arrow_back, color: AppColors.pureWhite),
-                            tooltip: 'Go back',
-                            onPressed: () => Navigator.pop(context),
-                          ),
-                        ),
-                        // Timer in the center (Expanded + Center)
-                        Expanded(
-                          child: Center(
-                            child: SizedBox(
-                              width: 180,
-                              height: 180,
-                              child: Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  // Background track
-                                  SizedBox(
-                                    width: 180,
-                                    height: 180,
-                                    child: CircularProgressIndicator(
-                                      value: 1.0,
-                                      strokeWidth: 6,
-                                      color: AppColors.charcoal,
-                                      strokeCap: StrokeCap.round,
-                                    ),
-                                  ),
-                                  // Animated timer ring
-                                  AnimatedBuilder(
-                                    animation: _timerController,
-                                    builder: (context, child) {
-                                      return SizedBox(
-                                        width: 180,
-                                        height: 180,
-                                        child: CustomPaint(
-                                          painter: _CircularTimerPainter(
-                                            progress: 1.0 - _timerController.value,
-                                            color: AppColors.amberGold,
-                                            strokeWidth: 6,
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  // Checkout score display
-                                  Container(
-                                    width: 168,
-                                    height: 168,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.richBlack,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            "CHECKOUT",
-                                            style: GoogleFonts.chivo(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                              color: AppColors.mutedGrey,
-                                              letterSpacing: 2,
-                                            ),
-                                          ),
-                                          Text(
-                                            "$score",
-                                            style: GoogleFonts.chivo(
-                                              fontSize: 48,
-                                              fontWeight: FontWeight.w900,
-                                              color: AppColors.amberGold,
-                                            ),
-                                          ),
-                                          // Mastery badge
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                                            decoration: BoxDecoration(
-                                              color: masteryColor.withOpacity(0.2),
-                                              borderRadius: BorderRadius.circular(10),
-                                              border: Border.all(
-                                                color: masteryColor.withOpacity(0.5),
-                                              ),
-                                            ),
-                                            child: Text(
-                                              masteryLevel,
-                                              style: GoogleFonts.chivo(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
-                                                color: masteryColor,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        // Streak indicator on the right
-                        Container(
-                          width: 48,
-                          decoration: BoxDecoration(
-                            color: AppColors.charcoal,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.gunmetal),
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.local_fire_department,
-                                color: _statistics.currentStreak > 0
-                                    ? AppColors.crimsonRed
-                                    : AppColors.mutedGrey,
-                                size: 20,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${_statistics.currentStreak}',
-                                style: GoogleFonts.chivo(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold,
-                                  color: _statistics.currentStreak > 0
-                                      ? AppColors.pureWhite
-                                      : AppColors.mutedGrey,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  // Input chips with color-coded borders
-                  Container(
-                    height: 60,
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                    child: inputs.isEmpty
-                        ? Center(
-                            child: Text(
-                              "Enter your checkout...",
-                              style: GoogleFonts.chivo(color: AppColors.mutedGrey),
-                            ),
-                          )
-                        : Center(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: inputs.map((input) {
-                                  return Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.charcoal,
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: _getChipBorderColor(input),
-                                          width: 2,
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: _getChipBorderColor(input).withOpacity(0.3),
-                                            blurRadius: 8,
-                                            offset: const Offset(0, 2),
-                                          ),
-                                        ],
-                                      ),
-                                      child: Center(
-                                        child: Text(
-                                          input,
-                                          style: GoogleFonts.chivo(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.bold,
-                                            color: AppColors.pureWhite,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                            ),
-                          ),
-                  ),
-                  // Dark keyboard with rounded top corners
-                  Expanded(
-                    child: Container(
-                    decoration: AppDecorations.keyboardContainer,
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
-                      child: Column(
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          // Segmented modifier selector (S/D/T)
-                          Container(
-                            padding: const EdgeInsets.all(4),
-                            decoration: BoxDecoration(
-                              color: AppColors.richBlack,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              children: ['Single', 'Double', 'Treble'].map((mod) {
-                                final remaining = score - _calculateInputSum();
-                                final bool isLastDart = inputs.length == solution.length - 1;
-                                final bool isDisabled = (mod != 'Double' && isLastDart && _canFinishWithDouble(remaining));
-                                final bool isSelected = modifier == mod && !isDisabled;
-
-                                Color getModifierColor(String mod) {
-                                  if (mod == 'Double') return AppColors.crimsonRed;
-                                  if (mod == 'Treble') return AppColors.emeraldGreen;
-                                  return AppColors.gunmetal;
-                                }
-
-                                return Expanded(
-                                  child: GestureDetector(
-                                    onTap: isDisabled
-                                        ? null
-                                        : () {
-                                            if (_settings.hapticEnabled) {
-                                              HapticFeedback.lightImpact();
-                                            }
-                                            setState(() {
-                                              modifier = mod;
-                                            });
-                                          },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      decoration: BoxDecoration(
-                                        color: isSelected ? getModifierColor(mod) : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Center(
-                                        child: Text(
-                                          mod[0], // S, D, or T
-                                          style: GoogleFonts.chivo(
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.bold,
-                                            color: isDisabled
-                                                ? AppColors.mutedGrey.withOpacity(0.5)
-                                                : isSelected
-                                                    ? AppColors.pureWhite
-                                                    : AppColors.mutedGrey,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              }).toList(),
+                          ScaleTransition(
+                            scale: CurvedAnimation(parent: _in, curve: Curves.elasticOut),
+                            child: Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.15),
+                                shape: BoxShape.circle,
+                                border: Border.all(color: color, width: 2),
+                                boxShadow: [BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 18)],
+                              ),
+                              child: Icon(icon, color: color, size: 28),
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          // Number grid
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              final crossAxisCount = constraints.maxWidth < 320 ? 4 : 5;
-                              return GridView.builder(
-                                shrinkWrap: true,
-                                physics: const NeverScrollableScrollPhysics(),
-                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: crossAxisCount,
-                                  crossAxisSpacing: 8.0,
-                                  mainAxisSpacing: 8.0,
-                                  childAspectRatio: 1.1,
-                                ),
-                                itemCount: numbers.length,
-                                itemBuilder: (context, index) {
-                                  final number = numbers[index];
-                                  final int value = modifier == 'Single'
-                                      ? number
-                                      : modifier == 'Double'
-                                          ? number * 2
-                                          : number * 3;
-                                  final String multiplierText =
-                                      modifier == 'Single' ? '' : '($value)';
-
-                                  final bool isDisabled = inputs.length >= 3;
-
-                                  return Material(
-                                    color: Colors.transparent,
-                                    child: InkWell(
-                                      onTap: isDisabled
-                                          ? null
-                                          : () {
-                                              final prefix = modifier == 'Single'
-                                                  ? ''
-                                                  : modifier == 'Double'
-                                                      ? 'D'
-                                                      : 'T';
-                                              addInput('$prefix$number');
-                                            },
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: isDisabled
-                                              ? AppColors.richBlack.withOpacity(0.5)
-                                              : AppColors.richBlack,
-                                          borderRadius: BorderRadius.circular(12),
-                                          border: Border.all(
-                                            color: isDisabled
-                                                ? AppColors.gunmetal.withOpacity(0.5)
-                                                : AppColors.gunmetal,
-                                          ),
-                                        ),
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Text(
-                                              '$number',
-                                              style: GoogleFonts.chivo(
-                                                fontSize: 18,
-                                                fontWeight: FontWeight.bold,
-                                                color: isDisabled
-                                                    ? AppColors.mutedGrey.withOpacity(0.5)
-                                                    : AppColors.pureWhite,
-                                              ),
-                                            ),
-                                            if (multiplierText.isNotEmpty)
-                                              Text(
-                                                multiplierText,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: isDisabled
-                                                      ? AppColors.mutedGrey.withOpacity(0.3)
-                                                      : AppColors.mutedGrey,
-                                                ),
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 10),
-                          // Bull, Outer, Undo buttons
-                          Row(
-                            children: [
-                              // Bull button with outlined style
-                              Expanded(
-                                child: Container(
-                                  height: 50,
-                                  decoration: BoxDecoration(
-                                    color: inputs.length < 3
-                                        ? AppColors.charcoal
-                                        : AppColors.richBlack.withOpacity(0.5),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: inputs.length < 3
-                                          ? AppColors.amberGold
-                                          : AppColors.gunmetal,
-                                      width: 2,
-                                    ),
-                                  ),
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    child: InkWell(
-                                      onTap: inputs.length < 3
-                                          ? () => addInput("Bull")
-                                          : null,
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Center(
-                                        child: Text(
-                                          "Bull (50)",
-                                          style: GoogleFonts.chivo(
-                                            fontWeight: FontWeight.bold,
-                                            color: inputs.length < 3
-                                                ? AppColors.pureWhite
-                                                : AppColors.mutedGrey.withOpacity(0.5),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                              child: Text(context.l10n.resultTitle(r.kind),
+                                  style: AppText.largeTitle.copyWith(fontSize: 26))),
+                          if (r.points > 0)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: AppColors.amberGold.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(color: AppColors.amberGold.withValues(alpha: 0.5)),
                               ),
-                              const SizedBox(width: 8),
-                              // Outer button
-                              Expanded(
-                                child: Container(
-                                  height: 50,
-                                  decoration: BoxDecoration(
-                                    color: !_canFinishWithDouble(score - _calculateInputSum()) &&
-                                            inputs.length < 3
-                                        ? AppColors.richBlack
-                                        : AppColors.richBlack.withOpacity(0.5),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: AppColors.gunmetal),
-                                  ),
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    child: InkWell(
-                                      onTap: !_canFinishWithDouble(score - _calculateInputSum()) &&
-                                              inputs.length < 3
-                                          ? () => addInput("25")
-                                          : null,
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Center(
-                                        child: Text(
-                                          "Outer (25)",
-                                          style: GoogleFonts.chivo(
-                                            fontWeight: FontWeight.bold,
-                                            color: !_canFinishWithDouble(score - _calculateInputSum()) &&
-                                                    inputs.length < 3
-                                                ? AppColors.pureWhite
-                                                : AppColors.mutedGrey.withOpacity(0.5),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              // Undo button
-                              Container(
-                                height: 50,
-                                width: 70,
-                                decoration: BoxDecoration(
-                                  color: AppColors.richBlack,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppColors.gunmetal),
-                                ),
-                                child: Material(
-                                  color: Colors.transparent,
-                                  child: InkWell(
-                                    onTap: undoInput,
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: const Center(
-                                      child: Icon(Icons.undo, color: AppColors.pureWhite),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          // Submit button
-                          Container(
-                            width: double.infinity,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              gradient: inputs.isEmpty ? null : AppColors.crimsonGradient,
-                              color: inputs.isEmpty ? AppColors.charcoal : null,
-                              borderRadius: BorderRadius.circular(14),
-                              border: inputs.isEmpty ? Border.all(color: AppColors.gunmetal) : null,
-                              boxShadow: inputs.isEmpty
-                                  ? null
-                                  : [
-                                      BoxShadow(
-                                        color: AppColors.crimsonRed.withOpacity(0.4),
-                                        blurRadius: 12,
-                                        offset: const Offset(0, 4),
-                                      ),
-                                    ],
+                              child: Text('+${r.points}', style: AppText.number(17, color: AppColors.amberGold)),
                             ),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                onTap: inputs.isEmpty ? null : submit,
-                                borderRadius: BorderRadius.circular(14),
-                                child: Center(
-                                  child: Text(
-                                    "Submit",
-                                    style: GoogleFonts.chivo(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color: inputs.isEmpty ? AppColors.mutedGrey : AppColors.pureWhite,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
                         ],
                       ),
-                    ),
-                  ),
-                  ),
-                ],
-              ),
-              // Points animation overlay
-              if (_showPointsAnimation && _pointsEarned != null)
-                Positioned(
-                  top: 100,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween(begin: 0.0, end: 1.0),
-                      duration: const Duration(milliseconds: 500),
-                      builder: (context, value, child) {
-                        return Opacity(
-                          opacity: value > 0.8 ? (1.0 - (value - 0.8) * 5) : 1.0,
-                          child: Transform.translate(
-                            offset: Offset(0, -30 * value),
-                            child: Transform.scale(
-                              scale: 0.5 + (value * 0.5),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                                decoration: BoxDecoration(
-                                  color: AppColors.amberGold,
-                                  borderRadius: BorderRadius.circular(20),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: AppColors.amberGold.withOpacity(0.5),
-                                      blurRadius: 20,
-                                      spreadRadius: 5,
-                                    ),
-                                  ],
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.stars, color: AppColors.richBlack, size: 24),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      '+$_pointsEarned',
-                                      style: GoogleFonts.chivo(
-                                        fontSize: 24,
-                                        fontWeight: FontWeight.bold,
-                                        color: AppColors.richBlack,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                      const SizedBox(height: 16),
+                      Text(_message, style: AppText.body),
+                      const SizedBox(height: 12),
+                      if (showRoute) DartRoute(r.route, size: 20),
+                      if (r.darts.isNotEmpty && showRoute) ...[
+                        const SizedBox(height: 18),
+                        Text(context.l10n.yourDarts, style: AppText.overline.copyWith(fontSize: 11)),
+                        const SizedBox(height: 8),
+                        DartRoute(r.darts, size: 14, dimmed: true),
+                      ],
+                      if (!showRoute) DartRoute(r.darts, size: 20),
+                    ],
                   ),
                 ),
+              ),
+              const SizedBox(height: 12),
+              _NextButton(
+                label: widget.isLast ? context.l10n.seeResults : context.l10n.nextCheckout,
+                autoAdvance: widget.autoAdvance,
+                onTap: widget.onNext,
+              ),
             ],
           ),
         ),
@@ -1231,43 +901,107 @@ class _TrainerPageState extends State<TrainerPage> with TickerProviderStateMixin
   }
 }
 
-class _CircularTimerPainter extends CustomPainter {
-  final double progress;
-  final Color color;
-  final double strokeWidth;
+class _NextButton extends StatelessWidget {
+  const _NextButton({required this.label, required this.autoAdvance, required this.onTap});
 
-  _CircularTimerPainter({
-    required this.progress,
-    required this.color,
-    required this.strokeWidth,
-  });
+  final String label;
+  final bool autoAdvance;
+  final VoidCallback onTap;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = (size.width - strokeWidth) / 2;
-
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = strokeWidth
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    // Draw arc starting from top (-90 degrees) going clockwise
-    final sweepAngle = 2 * math.pi * progress;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      -math.pi / 2, // Start from top
-      sweepAngle,
-      false,
-      paint,
+  Widget build(BuildContext context) {
+    return Pressable(
+      onTap: onTap,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          height: 56,
+          color: AppColors.pureWhite,
+          child: Stack(
+            children: [
+              if (autoAdvance)
+                TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: 1),
+                  duration: const Duration(milliseconds: 1600),
+                  builder: (context, v, _) => FractionallySizedBox(
+                    widthFactor: v,
+                    child: Container(color: AppColors.emeraldGreen.withValues(alpha: 0.35)),
+                  ),
+                ),
+              Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label, style: AppText.headline.copyWith(color: AppColors.deepBlack)),
+                    const SizedBox(width: 8),
+                    const Icon(Icons.arrow_forward_rounded, color: AppColors.deepBlack, size: 20),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
+}
+
+class _BannerData {
+  _BannerData({required this.overline, required this.title, required this.icon, required this.color});
+
+  factory _BannerData.achievement(AppLocalizations l, Achievement a) =>
+      _BannerData(overline: l.achievementUnlocked, title: l.achievementName(a), icon: a.icon, color: a.color);
+
+  factory _BannerData.rank(AppLocalizations l, PlayerRank r) =>
+      _BannerData(overline: l.rankUp, title: l.rankName(r), icon: r.icon, color: r.color);
+
+  final String overline;
+  final String title;
+  final IconData icon;
+  final Color color;
+}
+
+class _AchievementBanner extends StatelessWidget {
+  const _AchievementBanner({required this.data});
+
+  final _BannerData data;
 
   @override
-  bool shouldRepaint(_CircularTimerPainter oldDelegate) {
-    return oldDelegate.progress != progress ||
-        oldDelegate.color != color ||
-        oldDelegate.strokeWidth != strokeWidth;
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.charcoal,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: data.color.withValues(alpha: 0.6)),
+        boxShadow: [
+          BoxShadow(color: data.color.withValues(alpha: 0.25), blurRadius: 24),
+          const BoxShadow(color: Colors.black54, blurRadius: 20, offset: Offset(0, 8)),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration:
+                BoxDecoration(color: data.color.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(14)),
+            child: Icon(data.icon, color: data.color),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(data.overline.toUpperCase(), style: AppText.overline.copyWith(color: data.color, fontSize: 10)),
+                const SizedBox(height: 2),
+                Text(data.title, style: AppText.headline),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

@@ -8,6 +8,12 @@ class SettingsRepository extends ChangeNotifier {
   static const String _keyDartCountFilter = 'settings_dart_count_filter';
   static const String _keyHapticEnabled = 'settings_haptic_enabled';
   static const String _keyStrictMode = 'settings_strict_mode';
+  static const String _keyRoundLength = 'settings_round_length';
+  static const String _keyDailyGoal = 'settings_daily_goal';
+
+  static const List<int> timerOptions = [0, 15, 30, 45, 60];
+  static const List<int> roundLengthOptions = [5, 10, 20];
+  static const List<int> dailyGoalOptions = [10, 20, 30, 50];
 
   int _timerDuration = 30;
   int _minScore = 2;
@@ -15,6 +21,8 @@ class SettingsRepository extends ChangeNotifier {
   String _dartCountFilter = 'all';
   bool _hapticEnabled = true;
   bool _strictMode = false;
+  int _roundLength = 10;
+  int _dailyGoal = 20;
   bool _initialized = false;
 
   int get timerDuration => _timerDuration;
@@ -23,6 +31,11 @@ class SettingsRepository extends ChangeNotifier {
   String get dartCountFilter => _dartCountFilter;
   bool get hapticEnabled => _hapticEnabled;
   bool get strictMode => _strictMode;
+  int get roundLength => _roundLength;
+  int get dailyGoal => _dailyGoal;
+
+  /// 0 means the timer is switched off.
+  bool get timerEnabled => _timerDuration > 0;
   bool get initialized => _initialized;
 
   Duration get timerDurationValue => Duration(seconds: _timerDuration);
@@ -38,6 +51,8 @@ class SettingsRepository extends ChangeNotifier {
       _dartCountFilter = prefs.getString(_keyDartCountFilter) ?? 'all';
       _hapticEnabled = prefs.getBool(_keyHapticEnabled) ?? true;
       _strictMode = prefs.getBool(_keyStrictMode) ?? false;
+      _roundLength = prefs.getInt(_keyRoundLength) ?? 10;
+      _dailyGoal = prefs.getInt(_keyDailyGoal) ?? 20;
       _initialized = true;
       notifyListeners();
     } catch (e) {
@@ -47,7 +62,7 @@ class SettingsRepository extends ChangeNotifier {
   }
 
   Future<void> setTimerDuration(int seconds) async {
-    if (![15, 30, 45, 60].contains(seconds)) return;
+    if (!timerOptions.contains(seconds)) return;
     _timerDuration = seconds;
     notifyListeners();
     await _save(_keyTimerDuration, seconds);
@@ -82,6 +97,20 @@ class SettingsRepository extends ChangeNotifier {
     _strictMode = enabled;
     notifyListeners();
     await _save(_keyStrictMode, enabled);
+  }
+
+  Future<void> setRoundLength(int value) async {
+    if (!roundLengthOptions.contains(value)) return;
+    _roundLength = value;
+    notifyListeners();
+    await _save(_keyRoundLength, value);
+  }
+
+  Future<void> setDailyGoal(int value) async {
+    if (!dailyGoalOptions.contains(value)) return;
+    _dailyGoal = value;
+    notifyListeners();
+    await _save(_keyDailyGoal, value);
   }
 
   Future<void> _save(String key, dynamic value) async {

@@ -1,46 +1,123 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+/// Palette derived from the neon app icon: deep board black with
+/// neon red (doubles), neon green (trebles) and amber (points & highlights).
 class AppColors {
-  // Primary backgrounds
-  static const Color deepBlack = Color(0xFF0D0D0D);
-  static const Color richBlack = Color(0xFF1A1A1A);
-  static const Color charcoal = Color(0xFF2A2A2A);
-  static const Color gunmetal = Color(0xFF3A3A3A);
+  // Surfaces
+  static const Color deepBlack = Color(0xFF0A0A0C);
+  static const Color richBlack = Color(0xFF141417);
+  static const Color charcoal = Color(0xFF1D1D22);
+  static const Color gunmetal = Color(0xFF2C2C33);
 
-  // Accent colors
-  static const Color crimsonRed = Color(0xFFDC2626);
-  static const Color emeraldGreen = Color(0xFF10B981);
-  static const Color amberGold = Color(0xFFF59E0B);
+  // Accents
+  static const Color crimsonRed = Color(0xFFF2364E);
+  static const Color emeraldGreen = Color(0xFF1FD39A);
+  static const Color amberGold = Color(0xFFF7B32B);
+  static const Color skyBlue = Color(0xFF4EA8FF);
+  static const Color violet = Color(0xFFA78BFA);
 
-  // Text colors
-  static const Color pureWhite = Color(0xFFFFFFFF);
-  static const Color mutedGrey = Color(0xFF6B7280);
-
-  // Gradients
-  static const LinearGradient backgroundGradient = LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [richBlack, deepBlack],
-  );
+  // Text
+  static const Color pureWhite = Color(0xFFF6F5F2);
+  static const Color softWhite = Color(0xFFB9B9C2);
+  static const Color mutedGrey = Color(0xFF8C8C96);
+  static const Color faintGrey = Color(0xFF55555E);
 
   static const LinearGradient crimsonGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFEF4444), crimsonRed],
+    colors: [Color(0xFFFF4D63), Color(0xFFD9203A)],
   );
 
-  static const LinearGradient timerGradient = LinearGradient(
-    begin: Alignment.centerLeft,
-    end: Alignment.centerRight,
-    colors: [amberGold, crimsonRed],
+  static Color forDart(String dart) {
+    final d = dart.toUpperCase();
+    if (d == 'BULL' || d.startsWith('D')) return crimsonRed;
+    if (d.startsWith('T')) return emeraldGreen;
+    if (d == '25') return amberGold;
+    return softWhite;
+  }
+
+  static Color forMastery(String level) {
+    switch (level) {
+      case 'Mastered':
+        return emeraldGreen;
+      case 'Learning':
+        return amberGold;
+      case 'Struggling':
+        return crimsonRed;
+      default:
+        return faintGrey;
+    }
+  }
+}
+
+class AppText {
+  static const String family = 'Chivo';
+  static const List<FontFeature> tabular = [FontFeature.tabularFigures()];
+
+  static const TextStyle largeTitle = TextStyle(
+    fontFamily: family,
+    fontSize: 32,
+    fontWeight: FontWeight.w800,
+    color: AppColors.pureWhite,
+    letterSpacing: -0.5,
+    height: 1.1,
   );
+
+  static const TextStyle title = TextStyle(
+    fontFamily: family,
+    fontSize: 20,
+    fontWeight: FontWeight.w700,
+    color: AppColors.pureWhite,
+  );
+
+  static const TextStyle headline = TextStyle(
+    fontFamily: family,
+    fontSize: 17,
+    fontWeight: FontWeight.w700,
+    color: AppColors.pureWhite,
+  );
+
+  static const TextStyle body = TextStyle(
+    fontFamily: family,
+    fontSize: 15,
+    color: AppColors.softWhite,
+    height: 1.35,
+  );
+
+  static const TextStyle caption = TextStyle(
+    fontFamily: family,
+    fontSize: 13,
+    color: AppColors.mutedGrey,
+  );
+
+  static const TextStyle overline = TextStyle(
+    fontFamily: family,
+    fontSize: 12,
+    fontWeight: FontWeight.w700,
+    color: AppColors.mutedGrey,
+    letterSpacing: 1.4,
+  );
+
+  static TextStyle number(double size, {Color color = AppColors.pureWhite, FontWeight weight = FontWeight.w900}) =>
+      TextStyle(
+        fontFamily: family,
+        fontSize: size,
+        fontWeight: weight,
+        color: color,
+        fontFeatures: tabular,
+        height: 1.0,
+      );
 }
 
 class AppTheme {
   static ThemeData get darkTheme {
-    return ThemeData(
+    final base = ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      fontFamily: AppText.family,
+    );
+    return base.copyWith(
       scaffoldBackgroundColor: AppColors.deepBlack,
       colorScheme: const ColorScheme.dark(
         primary: AppColors.crimsonRed,
@@ -52,201 +129,74 @@ class AppTheme {
         onSecondary: AppColors.deepBlack,
         outline: AppColors.gunmetal,
       ),
-      fontFamily: 'Roboto',
-      textTheme: const TextTheme(
-        displayLarge: TextStyle(
-          fontSize: 56,
-          fontWeight: FontWeight.bold,
-          color: AppColors.pureWhite,
-          letterSpacing: -1.5,
-        ),
-        displayMedium: TextStyle(
-          fontSize: 48,
-          fontWeight: FontWeight.bold,
-          color: AppColors.pureWhite,
-          letterSpacing: -0.5,
-        ),
-        headlineLarge: TextStyle(
-          fontSize: 32,
-          fontWeight: FontWeight.bold,
-          color: AppColors.pureWhite,
-        ),
-        headlineMedium: TextStyle(
-          fontSize: 28,
-          fontWeight: FontWeight.bold,
-          color: AppColors.pureWhite,
-        ),
-        titleLarge: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w600,
-          color: AppColors.pureWhite,
-        ),
-        titleMedium: TextStyle(
-          fontSize: 18,
-          fontWeight: FontWeight.w500,
-          color: AppColors.pureWhite,
-        ),
-        bodyLarge: TextStyle(
-          fontSize: 16,
-          color: AppColors.pureWhite,
-        ),
-        bodyMedium: TextStyle(
-          fontSize: 14,
-          color: AppColors.pureWhite,
-        ),
-        labelLarge: TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w600,
-          color: AppColors.pureWhite,
-        ),
+      textTheme: base.textTheme.apply(
+        fontFamily: AppText.family,
+        bodyColor: AppColors.pureWhite,
+        displayColor: AppColors.pureWhite,
       ),
+      pageTransitionsTheme: const PageTransitionsTheme(builders: {
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+      }),
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: true,
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: AppColors.pureWhite,
-        ),
-        iconTheme: IconThemeData(color: AppColors.pureWhite),
-      ),
-      cardTheme: CardThemeData(
-        color: AppColors.richBlack,
-        elevation: 4,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: AppColors.gunmetal, width: 1),
-        ),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.charcoal,
-          foregroundColor: AppColors.pureWhite,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          elevation: 4,
-        ),
-      ),
-      textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: AppColors.amberGold,
-        ),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: AppColors.charcoal,
-        hintStyle: const TextStyle(color: AppColors.mutedGrey),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.gunmetal),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.gunmetal),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.amberGold, width: 2),
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      ),
-      chipTheme: ChipThemeData(
-        backgroundColor: AppColors.charcoal,
-        labelStyle: const TextStyle(color: AppColors.pureWhite),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: const BorderSide(color: AppColors.gunmetal),
-        ),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: AppColors.richBlack,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(24),
           side: const BorderSide(color: AppColors.gunmetal),
         ),
-        titleTextStyle: const TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: AppColors.pureWhite,
+        titleTextStyle: AppText.title,
+        contentTextStyle: AppText.body,
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: AppColors.richBlack,
+        surfaceTintColor: Colors.transparent,
+        showDragHandle: true,
+        dragHandleColor: AppColors.gunmetal,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
-        contentTextStyle: const TextStyle(
-          fontSize: 16,
-          color: AppColors.pureWhite,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: AppColors.charcoal,
+        contentTextStyle: AppText.body.copyWith(color: AppColors.pureWhite),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      textSelectionTheme: const TextSelectionThemeData(
+        cursorColor: AppColors.amberGold,
+        selectionColor: Color(0x55F7B32B),
+        selectionHandleColor: AppColors.amberGold,
+      ),
+      dividerTheme: const DividerThemeData(color: AppColors.gunmetal, thickness: 1, space: 1),
+      iconTheme: const IconThemeData(color: AppColors.pureWhite),
+      cupertinoOverrideTheme: const CupertinoThemeData(
+        brightness: Brightness.dark,
+        primaryColor: AppColors.amberGold,
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.all(AppColors.pureWhite),
+        trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? AppColors.emeraldGreen : AppColors.gunmetal,
         ),
+        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
       ),
-      dividerTheme: const DividerThemeData(
-        color: AppColors.gunmetal,
-        thickness: 1,
-      ),
-      iconTheme: const IconThemeData(
-        color: AppColors.pureWhite,
-      ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: AppColors.amberGold,
-        linearTrackColor: AppColors.charcoal,
+      sliderTheme: const SliderThemeData(
+        activeTrackColor: AppColors.amberGold,
+        inactiveTrackColor: AppColors.gunmetal,
+        thumbColor: AppColors.pureWhite,
+        overlayColor: Color(0x33F7B32B),
+        valueIndicatorColor: AppColors.charcoal,
+        valueIndicatorTextStyle: TextStyle(fontFamily: AppText.family, color: AppColors.pureWhite),
+        trackHeight: 4,
       ),
     );
   }
-}
-
-class AppDecorations {
-  static BoxDecoration get gradientBackground => const BoxDecoration(
-        gradient: AppColors.backgroundGradient,
-      );
-
-  static BoxDecoration get gradientBackgroundWithGlow => BoxDecoration(
-        gradient: AppColors.backgroundGradient,
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.crimsonRed.withOpacity(0.1),
-            blurRadius: 100,
-            spreadRadius: 50,
-            offset: const Offset(0, 200),
-          ),
-        ],
-      );
-
-  static BoxDecoration get glassCard => BoxDecoration(
-        color: AppColors.richBlack.withOpacity(0.8),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: AppColors.amberGold.withOpacity(0.3),
-          width: 1.5,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.amberGold.withOpacity(0.15),
-            blurRadius: 20,
-            spreadRadius: 2,
-          ),
-        ],
-      );
-
-  static BoxDecoration get keyboardContainer => const BoxDecoration(
-        color: AppColors.charcoal,
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(24),
-          topRight: Radius.circular(24),
-        ),
-      );
-
-  static BoxDecoration get scoreDisplay => BoxDecoration(
-        color: AppColors.richBlack,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.amberGold.withOpacity(0.5),
-          width: 2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.amberGold.withOpacity(0.2),
-            blurRadius: 15,
-            spreadRadius: 1,
-          ),
-        ],
-      );
 }

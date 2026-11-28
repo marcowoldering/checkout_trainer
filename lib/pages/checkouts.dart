@@ -1,550 +1,164 @@
-import 'package:checout_trainer/helpers/dart_scoring.dart';
+import 'package:checout_trainer/l10n/l10n.dart';
+import 'package:checout_trainer/helpers/checkout_rules.dart';
 import 'package:checout_trainer/helpers/darts_checkouts.dart';
 import 'package:checout_trainer/repositories/custom_checkout_repository.dart';
+import 'package:checout_trainer/repositories/settings_repository.dart';
+import 'package:checout_trainer/repositories/statistics_repository.dart';
 import 'package:checout_trainer/theme/app_theme.dart';
+import 'package:checout_trainer/widgets/dart_keypad.dart';
+import 'package:checout_trainer/widgets/ui.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
+enum _Filter { all, twoDart, threeDart, weak, custom }
+
+extension on _Filter {
+  String label(AppLocalizations l) => switch (this) {
+        _Filter.all => l.filterAll,
+        _Filter.twoDart => l.filterTwoDart,
+        _Filter.threeDart => l.filterThreeDart,
+        _Filter.weak => l.filterWeak,
+        _Filter.custom => l.filterCustom,
+      };
+}
+
 class CheckoutsPage extends StatefulWidget {
+  const CheckoutsPage({super.key});
+
   @override
   State<CheckoutsPage> createState() => _CheckoutsPageState();
 }
 
 class _CheckoutsPageState extends State<CheckoutsPage> {
-  final TextEditingController _searchController = TextEditingController();
-  Map<int, List<String>> _filteredCheckouts = {};
-  bool _isLoading = true;
-
-  CustomCheckoutRepository get _repository => context.read<CustomCheckoutRepository>();
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadCheckouts();
-    });
-  }
-
-  Future<void> _loadCheckouts() async {
-    await _repository.initCheckouts();
-    setState(() {
-      _filteredCheckouts = {
-        ...DartCheckouts.checkouts,
-        ..._repository.checkouts,
-      };
-      _isLoading = false;
-    });
-  }
-
-  void _filterCheckouts(String query) {
-    final searchKey = int.tryParse(query);
-    setState(() {
-      if (searchKey != null) {
-        _filteredCheckouts = {
-          ...DartCheckouts.checkouts,
-          ..._repository.checkouts,
-        }..removeWhere((key, value) => !key.toString().startsWith(query));
-      } else {
-        _filteredCheckouts = {
-          ...DartCheckouts.checkouts,
-          ..._repository.checkouts,
-        };
-      }
-    });
-  }
-
-  Future<void> _replaceCheckout(int score, List<String> newCheckout) async {
-    if (!_isDefaultCheckout(score, newCheckout)) {
-      await _repository.addCheckout(score, newCheckout);
-      setState(() {
-        _filteredCheckouts[score] = newCheckout;
-      });
-    } else {
-      await _removeCustomCheckout(score);
-    }
-  }
-
-  bool _isDefaultCheckout(int score, List<String> newCheckout) {
-    return DartCheckouts.checkouts[score]?.join(', ') == newCheckout.join(', ');
-  }
-
-  Future<void> _removeCustomCheckout(int score) async {
-    await _repository.removeCheckout(score);
-    _filterCheckouts(_searchController.text);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: Container(
-        decoration: AppDecorations.gradientBackground,
-        child: SafeArea(
-          child: Column(
-            children: [
-              // Header with back button and search bar
-              Padding(
-                padding: const EdgeInsets.all(12.0),
-                child: Row(
-                  children: [
-                    // Back button
-                    Container(
-                      decoration: BoxDecoration(
-                        color: AppColors.charcoal,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.gunmetal),
-                      ),
-                      child: IconButton(
-                        icon: const Icon(Icons.arrow_back, color: AppColors.pureWhite),
-                        tooltip: 'Go back',
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    // Search bar with integrated icon
-                    Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: AppColors.charcoal,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.gunmetal),
-                        ),
-                        child: TextField(
-                          controller: _searchController,
-                          style: const TextStyle(color: AppColors.pureWhite),
-                          decoration: InputDecoration(
-                            hintText: 'Search by score...',
-                            hintStyle: const TextStyle(color: AppColors.mutedGrey),
-                            prefixIcon: const Icon(Icons.search, color: AppColors.mutedGrey),
-                            border: InputBorder.none,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                          ),
-                          keyboardType: TextInputType.number,
-                          onChanged: (query) => _filterCheckouts(query),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              // Title
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Text(
-                  "CHECKOUTS",
-                  style: GoogleFonts.chivo(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.pureWhite,
-                    letterSpacing: 2,
-                  ),
-                ),
-              ),
-              // Loading / Empty / List
-              if (_isLoading)
-                const Expanded(
-                  child: Center(
-                    child: CircularProgressIndicator(color: AppColors.amberGold),
-                  ),
-                )
-              else if (_filteredCheckouts.isEmpty)
-                Expanded(
-                  child: Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(20),
-                          decoration: BoxDecoration(
-                            color: AppColors.charcoal,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.search_off,
-                            size: 48,
-                            color: AppColors.mutedGrey,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'No checkouts found',
-                          style: GoogleFonts.chivo(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.mutedGrey,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              else
-                Expanded(
-                  child: ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    itemCount: _filteredCheckouts.length,
-                    itemBuilder: (context, index) {
-                      final key = _filteredCheckouts.keys.elementAt(index);
-                      final value = _filteredCheckouts[key];
-                      final isCustom = _repository.checkouts.containsKey(key);
-
-                      return Container(
-                        margin: const EdgeInsets.symmetric(vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppColors.richBlack,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: isCustom ? AppColors.amberGold.withOpacity(0.5) : AppColors.gunmetal,
-                            width: isCustom ? 2 : 1,
-                          ),
-                          boxShadow: isCustom
-                              ? [
-                                  BoxShadow(
-                                    color: AppColors.amberGold.withOpacity(0.15),
-                                    blurRadius: 8,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: Material(
-                          color: Colors.transparent,
-                          child: InkWell(
-                            onTap: () async {
-                              final newCheckout = await showDialog<List<String>>(
-                                context: context,
-                                builder: (context) => EditCheckoutDialog(
-                                  score: key,
-                                  currentCheckout: value ?? [],
-                                ),
-                              );
-
-                              if (newCheckout != null) {
-                                await _replaceCheckout(key, newCheckout);
-                              }
-                            },
-                            borderRadius: BorderRadius.circular(14),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                              child: Row(
-                                children: [
-                                  // Score badge
-                                  Container(
-                                    width: 60,
-                                    padding: const EdgeInsets.symmetric(vertical: 8),
-                                    decoration: BoxDecoration(
-                                      color: isCustom
-                                          ? AppColors.amberGold.withOpacity(0.2)
-                                          : AppColors.charcoal,
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Center(
-                                      child: Text(
-                                        '$key',
-                                        style: GoogleFonts.chivo(
-                                          fontSize: 20,
-                                          fontWeight: FontWeight.bold,
-                                          color: isCustom ? AppColors.amberGold : AppColors.pureWhite,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 14),
-                                  // Checkout sequence
-                                  Expanded(
-                                    child: Text(
-                                      value?.join('  |  ') ?? 'No checkout',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        color: AppColors.mutedGrey,
-                                        letterSpacing: 0.5,
-                                      ),
-                                    ),
-                                  ),
-                                  // Delete button for custom checkouts
-                                  if (isCustom)
-                                    IconButton(
-                                      icon: const Icon(Icons.delete_outline, color: AppColors.crimsonRed),
-                                      onPressed: () => _removeCustomCheckout(key),
-                                    )
-                                  else
-                                    const Icon(Icons.chevron_right, color: AppColors.gunmetal),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class EditCheckoutDialog extends StatefulWidget {
-  final int score;
-  final List<String> currentCheckout;
-
-  const EditCheckoutDialog({
-    Key? key,
-    required this.score,
-    required this.currentCheckout,
-  }) : super(key: key);
-
-  @override
-  State<EditCheckoutDialog> createState() => _EditCheckoutDialogState();
-}
-
-class _EditCheckoutDialogState extends State<EditCheckoutDialog> {
-  late List<TextEditingController> _controllers;
-  final _formKey = GlobalKey<FormState>();
-
-  @override
-  void initState() {
-    super.initState();
-    _controllers = widget.currentCheckout
-        .map((value) => TextEditingController(text: value))
-        .toList();
-  }
+  final _search = TextEditingController();
+  _Filter _filter = _Filter.all;
 
   @override
   void dispose() {
-    for (final controller in _controllers) {
-      controller.dispose();
-    }
+    _search.dispose();
     super.dispose();
-  }
-
-  bool _isValidInput(String input) {
-    if (input.isEmpty) return false;
-    final scorePattern = RegExp(r'^[DT]?(1[0-9]|20|[1-9]|25|Bull)$');
-    return scorePattern.hasMatch(input);
-  }
-
-  int _getIndividualScore(String input) {
-    return DartScoring.calculateScore([input]);
-  }
-
-  int _getTotalScore() {
-    return DartScoring.calculateScore(
-      _controllers.map((c) => c.text).toList(),
-    );
-  }
-
-  bool _isTotalCorrect() {
-    return _getTotalScore() == widget.score &&
-        _controllers.every((c) => _isValidInput(c.text));
   }
 
   @override
   Widget build(BuildContext context) {
-    final screenWidth = MediaQuery.of(context).size.width;
-    final dialogWidth = screenWidth > 500 ? 450.0 : screenWidth * 0.9;
-    final totalScore = _getTotalScore();
-    final isCorrect = _isTotalCorrect();
+    final repo = context.watch<CustomCheckoutRepository>();
+    final stats = context.watch<StatisticsRepository>();
+    final all = repo.allRoutes;
+    final weak = stats.weakScores().toSet();
+    final q = _search.text.trim();
 
-    return Dialog(
-      backgroundColor: AppColors.richBlack,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(
-          color: isCorrect ? AppColors.emeraldGreen : AppColors.gunmetal,
-          width: isCorrect ? 2 : 1,
+    final scores = all.keys.where((s) {
+      if (q.isNotEmpty && !s.toString().startsWith(q)) return false;
+      final route = all[s]!;
+      return switch (_filter) {
+        _Filter.all => true,
+        _Filter.twoDart => route.length <= 2,
+        _Filter.threeDart => route.length == 3,
+        _Filter.weak => weak.contains(s),
+        _Filter.custom => repo.isCustom(s),
+      };
+    }).toList()
+      ..sort((a, b) => b.compareTo(a));
+
+    return SafeArea(
+      bottom: false,
+      child: MaxWidth(
+        child: Column(
+          children: [
+            LargeTitleHeader(title: context.l10n.tabCheckouts, subtitle: context.l10n.finishesCount(all.length)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                controller: _search,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                style: AppText.headline,
+                decoration: InputDecoration(
+                  hintText: context.l10n.searchScore,
+                  hintStyle: AppText.body.copyWith(color: AppColors.mutedGrey),
+                  prefixIcon: const Icon(Icons.search_rounded, color: AppColors.mutedGrey),
+                  suffixIcon: q.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.cancel_rounded, color: AppColors.mutedGrey, size: 20),
+                          onPressed: () => setState(_search.clear),
+                        ),
+                  filled: true,
+                  fillColor: AppColors.charcoal,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 56,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                children: [
+                  for (final f in _Filter.values) ...[
+                    _FilterChip(
+                      label: f.label(context.l10n),
+                      selected: f == _filter,
+                      onTap: () => setState(() => _filter = f),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+            ),
+            Expanded(
+              child: scores.isEmpty
+                  ? _EmptyState(filter: _filter)
+                  : ListView.separated(
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                      itemCount: scores.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (context, i) {
+                        final s = scores[i];
+                        return _CheckoutRow(
+                          score: s,
+                          route: all[s]!,
+                          isCustom: repo.isCustom(s),
+                          mastery: stats.getCheckoutStats(s)?.masteryLevel ?? 'New',
+                          onTap: () => showCheckoutDetail(context, s),
+                        );
+                      },
+                    ),
+            ),
+          ],
         ),
       ),
-      child: Container(
-        width: dialogWidth,
-        padding: const EdgeInsets.all(24),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.amberGold.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '${widget.score}',
-                      style: GoogleFonts.chivo(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.amberGold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Edit Checkout',
-                          style: GoogleFonts.chivo(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: AppColors.pureWhite,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Use D or T prefix for double or triple',
-                          style: TextStyle(
-                            color: AppColors.mutedGrey,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
+    );
+  }
+}
 
-              // Horizontal throw inputs
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (int i = 0; i < _controllers.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 12),
-                    Expanded(
-                      child: _ThrowInput(
-                        controller: _controllers[i],
-                        label: 'Throw ${i + 1}',
-                        isValid: _isValidInput(_controllers[i].text),
-                        score: _isValidInput(_controllers[i].text)
-                            ? _getIndividualScore(_controllers[i].text)
-                            : null,
-                        onChanged: (_) => setState(() {}),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 20),
+class _FilterChip extends StatelessWidget {
+  const _FilterChip({required this.label, required this.selected, required this.onTap});
 
-              // Total preview
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 20),
-                decoration: BoxDecoration(
-                  color: isCorrect
-                      ? AppColors.emeraldGreen.withValues(alpha: 0.15)
-                      : AppColors.charcoal,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: isCorrect ? AppColors.emeraldGreen : AppColors.gunmetal,
-                    width: isCorrect ? 2 : 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (isCorrect) ...[
-                      const Icon(
-                        Icons.check_circle,
-                        color: AppColors.emeraldGreen,
-                        size: 24,
-                      ),
-                      const SizedBox(width: 12),
-                    ],
-                    Text(
-                      'Total: ',
-                      style: GoogleFonts.chivo(
-                        fontSize: 18,
-                        color: AppColors.mutedGrey,
-                      ),
-                    ),
-                    Text(
-                      '$totalScore',
-                      style: GoogleFonts.chivo(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
-                        color: isCorrect ? AppColors.emeraldGreen : AppColors.pureWhite,
-                      ),
-                    ),
-                    Text(
-                      ' / ${widget.score}',
-                      style: GoogleFonts.chivo(
-                        fontSize: 18,
-                        color: AppColors.mutedGrey,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
 
-              // Actions
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                      ),
-                      child: Text(
-                        'Cancel',
-                        style: GoogleFonts.chivo(
-                          fontSize: 16,
-                          color: AppColors.mutedGrey,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: Container(
-                      height: 50,
-                      decoration: BoxDecoration(
-                        gradient: isCorrect ? AppColors.crimsonGradient : null,
-                        color: isCorrect ? null : AppColors.charcoal,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          onTap: isCorrect
-                              ? () {
-                                  final checkout = _controllers
-                                      .map((c) => c.text)
-                                      .toList();
-                                  Navigator.pop(context, checkout);
-                                }
-                              : null,
-                          borderRadius: BorderRadius.circular(12),
-                          child: Center(
-                            child: Text(
-                              'Save',
-                              style: GoogleFonts.chivo(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: isCorrect
-                                    ? AppColors.pureWhite
-                                    : AppColors.mutedGrey,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? AppColors.pureWhite : AppColors.charcoal,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: selected ? AppColors.pureWhite : AppColors.gunmetal),
+        ),
+        child: Text(
+          label,
+          style: AppText.caption.copyWith(
+            fontWeight: FontWeight.w700,
+            color: selected ? AppColors.deepBlack : AppColors.softWhite,
           ),
         ),
       ),
@@ -552,92 +166,308 @@ class _EditCheckoutDialogState extends State<EditCheckoutDialog> {
   }
 }
 
-class _ThrowInput extends StatelessWidget {
-  final TextEditingController controller;
-  final String label;
-  final bool isValid;
-  final int? score;
-  final ValueChanged<String> onChanged;
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.filter});
 
-  const _ThrowInput({
-    required this.controller,
-    required this.label,
-    required this.isValid,
+  final _Filter filter;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = switch (filter) {
+      _Filter.weak => context.l10n.emptyWeak,
+      _Filter.custom => context.l10n.emptyCustom,
+      _ => context.l10n.emptySearch,
+    };
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Text(text, style: AppText.body, textAlign: TextAlign.center),
+      ),
+    );
+  }
+}
+
+class _CheckoutRow extends StatelessWidget {
+  const _CheckoutRow({
     required this.score,
-    required this.onChanged,
+    required this.route,
+    required this.isCustom,
+    required this.mastery,
+    required this.onTap,
   });
+
+  final int score;
+  final List<String> route;
+  final bool isCustom;
+  final String mastery;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceCard(
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      radius: 18,
+      borderColor: isCustom ? AppColors.amberGold.withValues(alpha: 0.45) : null,
+      child: Row(
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: AppColors.forMastery(mastery), shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 10),
+          SizedBox(width: 56, child: Text('$score', style: AppText.number(24))),
+          Expanded(child: DartRoute(route, size: 13)),
+          if (isCustom) ...[
+            Text(context.l10n.customCaps, style: AppText.overline.copyWith(fontSize: 9, color: AppColors.amberGold)),
+            const SizedBox(width: 6),
+          ],
+          const Icon(Icons.chevron_right_rounded, color: AppColors.faintGrey),
+        ],
+      ),
+    );
+  }
+}
+
+// ======================================================================
+// Detail & editor sheets
+
+Future<void> showCheckoutDetail(BuildContext context, int score) {
+  return showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    builder: (_) => _CheckoutDetailSheet(score: score),
+  );
+}
+
+class _CheckoutDetailSheet extends StatelessWidget {
+  const _CheckoutDetailSheet({required this.score});
+
+  final int score;
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = context.watch<CustomCheckoutRepository>();
+    final stats = context.watch<StatisticsRepository>().getCheckoutStats(score);
+    final route = repo.routeFor(score) ?? const [];
+    final isCustom = repo.isCustom(score);
+    final mastery = stats?.masteryLevel ?? 'New';
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text('$score', style: AppText.number(64)),
+                const SizedBox(width: 12),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    context.l10n.mastery(mastery).toUpperCase(),
+                    style: AppText.overline.copyWith(
+                      color: mastery == 'New' ? AppColors.skyBlue : AppColors.forMastery(mastery),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(isCustom ? context.l10n.yourRoute : context.l10n.proRoute, style: AppText.overline),
+            const SizedBox(height: 10),
+            DartRoute(route, size: 22),
+            if (isCustom) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text(context.l10n.defaultPrefix, style: AppText.caption),
+                  DartRoute(DartCheckouts.checkouts[score] ?? const [], size: 11, dimmed: true),
+                ],
+              ),
+            ],
+            const SizedBox(height: 22),
+            Row(
+              children: [
+                Expanded(child: _MiniStat(label: context.l10n.attempts, value: '${stats?.attempts ?? 0}')),
+                Expanded(
+                  child: _MiniStat(
+                    label: context.l10n.success,
+                    value: stats == null || stats.attempts == 0 ? '–' : '${(stats.successRate * 100).round()}%',
+                  ),
+                ),
+                Expanded(
+                    child: _MiniStat(label: context.l10n.avgTime, value: formatSeconds(stats?.averageTimeMs ?? 0))),
+              ],
+            ),
+            const SizedBox(height: 24),
+            PrimaryButton(
+              label: context.l10n.changeRoute,
+              icon: Icons.edit_rounded,
+              color: AppColors.charcoal,
+              onPressed: () async {
+                final newRoute = await showModalBottomSheet<List<String>>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => RouteEditorSheet(score: score, initial: route),
+                );
+                if (newRoute == null) return;
+                final def = DartCheckouts.checkouts[score];
+                if (def != null && CheckoutRules.sameRoute(def, newRoute)) {
+                  await repo.removeCheckout(score);
+                } else {
+                  await repo.addCheckout(score, newRoute);
+                }
+              },
+            ),
+            if (isCustom) ...[
+              const SizedBox(height: 4),
+              Center(
+                child: TextButton(
+                  onPressed: () => repo.removeCheckout(score),
+                  child: Text(context.l10n.resetToDefault, style: AppText.body.copyWith(color: AppColors.amberGold)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat({required this.label, required this.value});
+
+  final String label;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          style: GoogleFonts.chivo(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: AppColors.mutedGrey,
-          ),
-        ),
-        const SizedBox(height: 6),
-        TextFormField(
-          controller: controller,
-          textAlign: TextAlign.center,
-          style: GoogleFonts.chivo(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: AppColors.pureWhite,
-          ),
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: AppColors.charcoal,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 16,
-            ),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: isValid || controller.text.isEmpty
-                    ? AppColors.gunmetal
-                    : AppColors.crimsonRed,
-              ),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: isValid || controller.text.isEmpty
-                    ? AppColors.gunmetal
-                    : AppColors.crimsonRed,
-                width: isValid || controller.text.isEmpty ? 1 : 2,
-              ),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(
-                color: AppColors.amberGold,
-                width: 2,
-              ),
-            ),
-          ),
-          onChanged: onChanged,
-        ),
-        const SizedBox(height: 6),
-        SizedBox(
-          height: 20,
-          child: Center(
-            child: Text(
-              score != null ? '= $score' : '',
-              style: GoogleFonts.chivo(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: AppColors.amberGold,
-              ),
-            ),
-          ),
-        ),
+        Text(value, style: AppText.number(22)),
+        const SizedBox(height: 4),
+        Text(label, style: AppText.caption),
       ],
+    );
+  }
+}
+
+class RouteEditorSheet extends StatefulWidget {
+  const RouteEditorSheet({super.key, required this.score, required this.initial});
+
+  final int score;
+  final List<String> initial;
+
+  @override
+  State<RouteEditorSheet> createState() => _RouteEditorSheetState();
+}
+
+class _RouteEditorSheetState extends State<RouteEditorSheet> {
+  final List<String> _darts = [];
+  DartModifier _modifier = DartModifier.treble;
+
+  bool get _valid => CheckoutRules.isValidCheckout(widget.score, _darts);
+
+  ThrowState get _state => _darts.isEmpty ? ThrowState.inProgress : CheckoutRules.evaluate(widget.score, _darts);
+
+  void _add(String d) {
+    if (_darts.length >= 3 || _state != ThrowState.inProgress) return;
+    setState(() {
+      _darts.add(d);
+      final r = widget.score - CheckoutRules.total(_darts);
+      if (r >= 2 && r <= 40 && r.isEven) _modifier = DartModifier.double;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final haptics = context.read<SettingsRepository>().hapticEnabled;
+    final remaining = widget.score - CheckoutRules.total(_darts);
+    final state = _state;
+    final String status;
+    final Color statusColor;
+    if (_valid) {
+      status = context.l10n.validCheckout;
+      statusColor = AppColors.emeraldGreen;
+    } else if (state == ThrowState.bust) {
+      status = remaining == 0 ? context.l10n.mustFinishDouble : context.l10n.bustUndo;
+      statusColor = AppColors.crimsonRed;
+    } else {
+      status = _darts.isEmpty ? context.l10n.enterDarts : context.l10n.nLeft(remaining);
+      statusColor = AppColors.mutedGrey;
+    }
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                children: [
+                  Expanded(child: Text(context.l10n.routeFor(widget.score), style: AppText.title)),
+                  Text(status, style: AppText.caption.copyWith(color: statusColor, fontWeight: FontWeight.w700)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                for (var i = 0; i < 3; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: Container(
+                      height: 54,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: AppColors.charcoal,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: i < _darts.length
+                              ? AppColors.forDart(_darts[i]).withValues(alpha: 0.7)
+                              : AppColors.gunmetal,
+                        ),
+                      ),
+                      child: Text(
+                        i < _darts.length ? (_darts[i] == 'Bull' ? 'BULL' : _darts[i]) : '–',
+                        style: AppText.number(20, color: i < _darts.length ? AppColors.pureWhite : AppColors.faintGrey),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 14),
+            DartKeypad(
+              modifier: _modifier,
+              keyHeight: 44,
+              haptics: haptics,
+              enabled: _darts.length < 3 && state == ThrowState.inProgress,
+              canUndo: _darts.isNotEmpty,
+              onModifierChanged: (m) => setState(() => _modifier = m),
+              onDart: _add,
+              onUndo: () => setState(() => _darts.removeLast()),
+            ),
+            const SizedBox(height: 14),
+            PrimaryButton(
+              label: context.l10n.saveRoute,
+              color: AppColors.emeraldGreen,
+              foreground: AppColors.deepBlack,
+              onPressed: _valid ? () => Navigator.of(context).pop(List<String>.of(_darts)) : null,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
