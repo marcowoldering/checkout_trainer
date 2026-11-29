@@ -59,3 +59,4 @@ Flutter app for practicing darts checkout combinations. The package name is `che
 
 - `test/checkout_rules_test.dart`: rules + validates the full checkout table.
 - `test/layout_test.dart`: renders every screen in every language at iPhone SE, iPhone 17 and iPad sizes with the real Chivo font and fails on overflow.
+- `integration_test/store_screenshots_test.dart` + `tool/store_screenshots.py`: App Store screenshots. Seeds demo data, walks through the app and captures each `STORE_SHOT` marker with `simctl`. Run `python3 tool/store_screenshots.py <simulator-udid> <out-dir> [prefix]` (iPhone 6.9" → 1320x2868, iPad 13" → 2064x2752).
